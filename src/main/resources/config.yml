@@ -1,0 +1,88 @@
+# ============================================================
+#  SoraEvent v1.0.0 - Core Sự Kiện SoraMC (UTC+7)
+#  Tương thích Leaf/Paper 26.2 (Java 25) & Java/Bedrock Cross-Play
+# ============================================================
+
+prefix: "&#FFD166&l[SoraEvent] &r"
+
+# Thông báo toàn server khi mùa tự chuyển trạng thái (chỉ Chat + Âm thanh, KHÔNG dùng Title)
+announcements:
+  enabled: true
+  sound: "entity.experience_orb.pickup"
+  state-preview:
+    - ""
+    - "%prefix%&bSự kiện %season% &bđã mở pha &eTrải Nghiệm Trước (PREVIEW)&b!"
+    - "&7Rank Cao có thể gõ &e/event &7hoặc &e/sukien &7để mượn đồ dùng thử & test Boss."
+    - ""
+  state-active:
+    - ""
+    - "%prefix%&aSự kiện %season% &ađã CHÍNH THỨC KHAI MỞ toàn server!"
+    - "&7Gõ &e/event &7hoặc &e/sukien &7để tham gia Shop Đổi Quà, Sổ Sưu Tập và Đua Top!"
+    - ""
+  state-ended:
+    - ""
+    - "%prefix%&7Sự kiện %season% &7đã khép lại! Vật phẩm & kỹ năng của bạn vẫn giữ nguyên vĩnh viễn."
+    - "&7Gõ &e/event codex &7để xem lại Sổ Sưu Tập và bảng vinh danh."
+    - ""
+
+# Cấu hình pha Trải Nghiệm Trước (PREVIEW) cho rank cao
+preview:
+  # Thời gian mượn mỗi món đồ dùng thử (phút)
+  trial-duration-minutes: 15
+  # Thời gian hồi trước khi được mượn lại cùng món đồ (phút)
+  trial-cooldown-minutes: 60
+  # Quà Người Tiên Phong tự động gửi khi mùa chuyển sang ACTIVE cho rank cao từng test PREVIEW
+  pioneer-reward:
+    enabled: true
+    vault-money: 100000.0
+    legacy-tokens: 3
+    commands: []
+  # Tự động chặn các lệnh giao dịch/đấu giá khi người chơi cầm đồ đang khóa preview_locked hoặc đồ trial
+  blocked-commands:
+    - "/ah"
+    - "/auctionhouse"
+    - "/trade"
+    - "/shop"
+    - "/sell"
+    - "/sellgui"
+    - "/sellall"
+
+# Cấu hình Skill Engine & Hiệu ứng
+skills:
+  # Tần suất vẽ particle aura (ticks) - để 10 ticks (0.5s) để siêu nhẹ TPS & mượt Bedrock
+  aura-interval-ticks: 10
+  # Chiều cao rơi tối thiểu để kích hoạt đập Mace băng giá chuẩn vanilla
+  mace-min-fall-distance: 1.5
+
+# Cấu hình Sổ Sưu Tập (Event Codex)
+codex:
+  # Tự động đóng dấu vào sổ khi nhận đồ mới (đồ cũ có thể bấm đóng dấu tay trong GUI)
+  auto-unlock-on-receive: true
+
+# Cấu hình Kho Hồi Ức (Legacy Vault)
+legacy-vault:
+  enabled: true
+  token-name: "&#F4A261Xu Hồi Ức"
+
+# Cấu hình tích hợp DeluxeTags
+hooks:
+  # Lệnh cấp tag qua LuckPerms (không gắn server=chill vì backend dùng server: global)
+  deluxetags-grant-command: "lp user %player% permission set deluxetags.tag.%tag% true"
+
+messages:
+  no-permission: "&cBạn không có quyền sử dụng tính năng này!"
+  player-only: "&cLệnh này chỉ dành cho người chơi trong game."
+  reloaded: "&aĐã tải lại cấu hình SoraEvent và cập nhật lịch UTC+7!"
+  preview-locked-action: "&eVật phẩm này đang ở trạng thái Trải Nghiệm Trước (PREVIEW) nên tạm khóa giao dịch, vứt ra đất và cất rương cho đến khi sự kiện mở chính thức."
+  trial-item-expired: "&eVật phẩm dùng thử &f%item% &eđã hết thời gian trải nghiệm và tự động thu hồi."
+  trial-item-blocked: "&cĐồ dùng thử không thể vứt ra đất, cất vào rương hoặc giao dịch!"
+  trial-cooldown: "&cBạn cần chờ thêm &e%time% &cnữa mới có thể mượn lại món này."
+  trial-granted: "&aBạn đã mượn thành công &f%item% &atrong &e%minutes% phút&a! Hãy trải nghiệm thoải mái nhé."
+  pioneer-reward-granted: "&aCảm ơn bạn đã tham gia trải nghiệm sớm mùa %season%&a! Bạn vừa nhận được &eQuà Người Tiên Phong&a."
+  codex-unlocked: "&a[Sổ Sưu Tập] &fBạn vừa đóng dấu vật phẩm &e%item% &fvào mùa &b%season%&f!"
+  codex-milestone-claimed: "&aBạn đã nhận thưởng mốc &e%title% &atrong Sổ Sưu Tập!"
+  shop-purchased: "&aĐổi thành công &f%item% &ax%amount%&a!"
+  shop-not-enough-points: "&cBạn chưa đủ điểm sự kiện (cần &e%cost%&c)."
+  shop-not-enough-money: "&cBạn chưa đủ tiền (cần &e%cost%$&c)."
+  shop-not-enough-tokens: "&cBạn chưa đủ Xu Hồi Ức (cần &e%cost%&c)."
+  shop-limit-reached: "&cBạn đã đạt giới hạn đổi món này!"

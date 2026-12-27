@@ -1,0 +1,31 @@
+name: SoraEvent
+version: '${project.version}'
+main: vn.soramc.soraevent.SoraEventPlugin
+api-version: '26.2'
+author: Adminmikun
+description: Core seasonal event engine, persistent item/skill runtime, VIP Preview, Event Codex, and Shop for SoraMC.
+softdepend:
+  - Vault
+  - PlaceholderAPI
+  - DeluxeTags
+  - LuckPerms
+
+commands:
+  event:
+    description: Mở giao diện sự kiện SoraMC
+    usage: /event [top|codex|shop|admin]
+    aliases:
+      - sukien
+      - soraevent
+    permission: soraevent.use
+
+permissions:
+  soraevent.use:
+    description: Quyền mở giao diện sự kiện /event và /sukien
+    default: true
+  soraevent.preview:
+    description: Quyền trải nghiệm trước (PREVIEW) tất cả các mùa sự kiện
+    default: op
+  soraevent.admin:
+    description: Quyền quản trị SoraEvent (/event admin)
+    default: op
