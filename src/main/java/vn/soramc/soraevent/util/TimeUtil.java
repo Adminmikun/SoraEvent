@@ -3,6 +3,7 @@ package vn.soramc.soraevent.util;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.Duration;
@@ -31,10 +32,19 @@ public final class TimeUtil {
 
     public static ZonedDateTime parseIsoOrNull(String iso) {
         if (iso == null || iso.isBlank()) return null;
+        String trimmed = iso.trim();
         try {
-            return OffsetDateTime.parse(iso.trim()).atZoneSameInstant(VN_ZONE);
-        } catch (DateTimeParseException e) {
-            return null;
+            return OffsetDateTime.parse(trimmed).atZoneSameInstant(VN_ZONE);
+        } catch (DateTimeParseException e1) {
+            try {
+                return ZonedDateTime.parse(trimmed).withZoneSameInstant(VN_ZONE);
+            } catch (DateTimeParseException e2) {
+                try {
+                    return LocalDateTime.parse(trimmed).atZone(VN_ZONE);
+                } catch (DateTimeParseException e3) {
+                    return null;
+                }
+            }
         }
     }
 

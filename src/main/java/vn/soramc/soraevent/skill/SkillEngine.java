@@ -16,6 +16,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.ItemSpawnEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
@@ -119,12 +120,10 @@ public final class SkillEngine implements Listener {
             if (spec.getChance() > 0 && spec.getChance() < 1.0 && ThreadLocalRandom.current().nextDouble() > spec.getChance()) {
                 continue;
             }
-            if (!checkAndSetCooldown(attacker.getUniqueId(), spec.getType().name(), spec.getCooldownSeconds())) {
-                continue;
-            }
-
+            String cdKey = itemIdOpt.get() + ":" + spec.getType().name();
             switch (spec.getType()) {
                 case FREEZE_SLOW -> {
+                    if (!checkAndSetCooldown(attacker.getUniqueId(), cdKey, spec.getCooldownSeconds())) continue;
                     int dur = Math.max(40, spec.getDurationTicks());
                     int amp = Math.max(0, (int) spec.getPower() - 1);
                     target.setFreezeTicks(Math.max(target.getFreezeTicks(), dur));
@@ -132,17 +131,19 @@ public final class SkillEngine implements Listener {
                     target.getWorld().spawnParticle(Particle.SNOWFLAKE, target.getLocation().add(0, 1.0, 0), 10, 0.4, 0.5, 0.4, 0.02);
                 }
                 case MACE_SMASH_FROST -> {
-                    if (weapon.getType() == Material.MACE && attacker.getFallDistance() > (float) minFall) {
-                        int dur = Math.max(60, spec.getDurationTicks());
-                        target.setFreezeTicks(Math.max(target.getFreezeTicks(), dur));
-                        target.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, dur, 2));
-                        double bonus = Math.max(0.0, spec.getPower());
-                        event.setDamage(event.getDamage() + bonus);
-                        target.getWorld().spawnParticle(Particle.SNOWFLAKE, target.getLocation().add(0, 0.8, 0), 24, 1.0, 0.4, 1.0, 0.05);
-                        target.getWorld().playSound(target.getLocation(), Sound.BLOCK_GLASS_BREAK, 0.9f, 1.2f);
-                    }
+                    if (weapon.getType() != Material.MACE || attacker.getFallDistance() <= (float) minFall) continue;
+                    if (!checkAndSetCooldown(attacker.getUniqueId(), cdKey, spec.getCooldownSeconds())) continue;
+                    int dur = Math.max(60, spec.getDurationTicks());
+                    target.setFreezeTicks(Math.max(target.getFreezeTicks(), dur));
+                    target.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, dur, 2));
+                    double bonus = Math.max(0.0, spec.getPower());
+                    event.setDamage(event.getDamage() + bonus);
+                    target.getWorld().spawnParticle(Particle.SNOWFLAKE, target.getLocation().add(0, 0.8, 0), 24, 1.0, 0.4, 1.0, 0.05);
+                    target.getWorld().playSound(target.getLocation(), Sound.BLOCK_GLASS_BREAK, 0.9f, 1.2f);
                 }
                 case LIFESTEAL -> {
+                    if (attacker.isDead() || attacker.getHealth() <= 0) continue;
+                    if (!checkAndSetCooldown(attacker.getUniqueId(), cdKey, spec.getCooldownSeconds())) continue;
                     double heal = event.getFinalDamage() * (spec.getPower() / 100.0);
                     var maxAttr = attacker.getAttribute(Attribute.MAX_HEALTH);
                     if (maxAttr != null && heal > 0.1) {
@@ -151,11 +152,12 @@ public final class SkillEngine implements Listener {
                     }
                 }
                 case BONUS_DAMAGE_PVE -> {
-                    if (!(target instanceof Player)) {
-                        event.setDamage(event.getDamage() * (1.0 + (spec.getPower() / 100.0)));
-                    }
+                    if (target instanceof Player) continue;
+                    if (!checkAndSetCooldown(attacker.getUniqueId(), cdKey, spec.getCooldownSeconds())) continue;
+                    event.setDamage(event.getDamage() * (1.0 + (spec.getPower() / 100.0)));
                 }
                 case FLAME_BURST -> {
+                    if (!checkAndSetCooldown(attacker.getUniqueId(), cdKey, spec.getCooldownSeconds())) continue;
                     target.setFireTicks(Math.max(target.getFireTicks(), Math.max(40, spec.getDurationTicks())));
                     target.getWorld().spawnParticle(Particle.FLAME, target.getLocation().add(0, 1.0, 0), 12, 0.4, 0.4, 0.4, 0.03);
                 }
@@ -164,7 +166,7 @@ public final class SkillEngine implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     public void onItemDrop(ItemSpawnEvent event) {
         Item entity = event.getEntity();
         ItemStack stack = entity.getItemStack();
@@ -216,5 +218,11 @@ public final class SkillEngine implements Listener {
             plugin.getLogger().warning("Giá trị số nguyên không hợp lệ '" + val + "', dùng mặc định " + def);
             return def;
         }
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        String prefix = event.getPlayer().getUniqueId() + ":";
+        cooldowns.keySet().removeIf(k -> k.startsWith(prefix));
     }
 }

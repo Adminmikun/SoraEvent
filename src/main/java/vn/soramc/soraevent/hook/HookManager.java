@@ -6,18 +6,26 @@ import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.RegisteredServiceProvider;
-import org.jetbrains.annotations.NotNull;
 import vn.soramc.soraevent.SoraEventPlugin;
+import vn.soramc.soraevent.api.EventItemDefinition;
 import vn.soramc.soraevent.api.SeasonDefinition;
 import vn.soramc.soraevent.api.SeasonState;
 
+import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Quản lý tích hợp Vault, PlaceholderAPI và DeluxeTags.
+ * - Validate tên người chơi và tagId chống Command Injection.
+ * - Trả false an toàn khi Vault economy == null.
  */
 public final class HookManager {
+
+    private static final Pattern SAFE_PLAYER_NAME = Pattern.compile("^[a-zA-Z0-9_.]{1,32}$");
+    private static final Pattern SAFE_TAG_ID = Pattern.compile("^[a-zA-Z0-9_-]{1,64}$");
 
     private final SoraEventPlugin plugin;
     private Economy economy;
@@ -57,11 +65,13 @@ public final class HookManager {
     }
 
     public boolean hasEnoughMoney(Player player, double amount) {
+        if (amount <= 0) return true;
         return economy != null && economy.has(player, amount);
     }
 
     public boolean withdrawMoney(Player player, double amount) {
-        if (economy == null || amount <= 0) return true;
+        if (amount <= 0) return true;
+        if (economy == null) return false;
         return economy.withdrawPlayer(player, amount).transactionSuccess();
     }
 
@@ -71,13 +81,27 @@ public final class HookManager {
         }
     }
 
+    public boolean isValidPlayerName(String name) {
+        return name != null && SAFE_PLAYER_NAME.matcher(name).matches();
+    }
+
+    public void dispatchRewardCommand(Player player, String commandTemplate) {
+        if (player == null || commandTemplate == null || commandTemplate.isBlank()) return;
+        if (!isValidPlayerName(player.getName())) {
+            plugin.getLogger().warning("Từ chối chạy lệnh thưởng vì tên người chơi không hợp lệ: " + player.getName());
+            return;
+        }
+        String cmd = commandTemplate.replace("%player%", player.getName());
+        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
+    }
+
     public void grantDeluxeTag(Player player, String tagId) {
         if (player == null || tagId == null || tagId.isBlank()) return;
-        if (!tagId.matches("^[a-zA-Z0-9_-]{1,64}$")) {
+        if (!SAFE_TAG_ID.matcher(tagId).matches()) {
             plugin.getLogger().warning("Từ chối cấp DeluxeTag không hợp lệ (nguy cơ injection): " + tagId);
             return;
         }
-        if (!player.getName().matches("^[a-zA-Z0-9_.]{1,32}$")) {
+        if (!isValidPlayerName(player.getName())) {
             plugin.getLogger().warning("Tên người chơi không hợp lệ khi cấp DeluxeTag: " + player.getName());
             return;
         }
@@ -101,17 +125,17 @@ public final class HookManager {
         }
 
         @Override
-        public @NotNull String getIdentifier() {
+        public String getIdentifier() {
             return "soraevent";
         }
 
         @Override
-        public @NotNull String getAuthor() {
+        public String getAuthor() {
             return "Adminmikun";
         }
 
         @Override
-        public @NotNull String getVersion() {
+        public String getVersion() {
             return plugin.getPluginMeta().getVersion();
         }
 
@@ -121,9 +145,9 @@ public final class HookManager {
         }
 
         @Override
-        public String onRequest(OfflinePlayer player, @NotNull String params) {
+        public String onRequest(OfflinePlayer player, String params) {
             Optional<SeasonDefinition> featured = plugin.getSeasonManager().getFeaturedSeason();
-            return switch (params.toLowerCase()) {
+            return switch (params.toLowerCase(Locale.ROOT)) {
                 case "season" -> featured.map(SeasonDefinition::getSeasonId).orElse("none");
                 case "season_name" -> featured.map(SeasonDefinition::getDisplayName).orElse("Chưa có sự kiện");
                 case "state" -> featured.map(s -> plugin.getSeasonManager().getSeasonState(s.getSeasonId()).name()).orElse(SeasonState.DISABLED.name());
@@ -138,10 +162,11 @@ public final class HookManager {
                 case "codex_percent" -> {
                     if (player == null || featured.isEmpty()) yield "0";
                     SeasonDefinition s = featured.get();
-                    long total = s.getItems().stream().filter(i -> i.isCodexTrackable()).count();
-                    if (total == 0) yield "100";
+                    List<EventItemDefinition> trackables = s.getItems().stream().filter(EventItemDefinition::isCodexTrackable).toList();
+                    if (trackables.isEmpty()) yield "100";
                     Set<String> unlocked = plugin.getDatabaseManager().getUnlockedCodexItems(player.getUniqueId(), s.getSeasonId());
-                    yield String.valueOf((int) Math.round((unlocked.size() * 100.0) / total));
+                    long validUnlocked = trackables.stream().filter(i -> unlocked.contains(i.getItemId())).count();
+                    yield String.valueOf((int) Math.min(100, Math.round((validUnlocked * 100.0) / trackables.size())));
                 }
                 default -> null;
             };

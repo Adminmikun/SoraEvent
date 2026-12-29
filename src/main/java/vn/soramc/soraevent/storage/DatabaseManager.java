@@ -148,15 +148,20 @@ public final class DatabaseManager {
     public void close() {
         dbExecutor.shutdown();
         try {
-            dbExecutor.awaitTermination(5, TimeUnit.SECONDS);
-        } catch (InterruptedException ignored) {
+            if (!dbExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                dbExecutor.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            dbExecutor.shutdownNow();
             Thread.currentThread().interrupt();
         }
-        if (connection != null) {
-            try {
-                connection.close();
-            } catch (SQLException e) {
-                plugin.getLogger().log(Level.WARNING, "Lỗi đóng SQLite SoraEvent", e);
+        synchronized (this) {
+            if (connection != null) {
+                try {
+                    connection.close();
+                } catch (SQLException e) {
+                    plugin.getLogger().log(Level.WARNING, "Lỗi đóng SQLite SoraEvent", e);
+                }
             }
         }
     }
@@ -230,7 +235,7 @@ public final class DatabaseManager {
         String sql = previewMode
                 ? """
                     INSERT INTO player_season_stats (uuid, season_id, player_name, points, preview_points, preview_participated, updated_at)
-                    VALUES (?, ?, ?, 0, ?, 1, ?)
+                    VALUES (?, ?, ?, 0, MAX(0, ?), 1, ?)
                     ON CONFLICT(uuid, season_id) DO UPDATE SET
                         player_name = excluded.player_name,
                         preview_points = MAX(0, player_season_stats.preview_points + excluded.preview_points),
@@ -239,7 +244,7 @@ public final class DatabaseManager {
                   """
                 : """
                     INSERT INTO player_season_stats (uuid, season_id, player_name, points, preview_points, preview_participated, updated_at)
-                    VALUES (?, ?, ?, ?, 0, 0, ?)
+                    VALUES (?, ?, ?, MAX(0, ?), 0, 0, ?)
                     ON CONFLICT(uuid, season_id) DO UPDATE SET
                         player_name = excluded.player_name,
                         points = MAX(0, player_season_stats.points + excluded.points),
@@ -421,6 +426,7 @@ public final class DatabaseManager {
     }
 
     public synchronized void incrementShopBoughtCount(UUID uuid, String seasonId, String offerId, String dayKey, int delta) {
+        if (delta <= 0) return;
         String sql = """
             INSERT INTO player_shop_limits (uuid, season_id, offer_id, day_key, bought_count)
             VALUES (?, ?, ?, ?, ?)
@@ -510,6 +516,9 @@ public final class DatabaseManager {
     }
 
     private void ensureColumnExists(Statement st, String table, String column, String definition) throws SQLException {
+        if (!table.matches("^[a-zA-Z0-9_]+$") || !column.matches("^[a-zA-Z0-9_]+$")) {
+            throw new IllegalArgumentException("Tên bảng/cột SQLite không hợp lệ");
+        }
         boolean found = false;
         try (ResultSet rs = st.executeQuery("PRAGMA table_info(" + table + ")")) {
             while (rs.next()) {
@@ -521,6 +530,81 @@ public final class DatabaseManager {
         }
         if (!found) {
             st.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+        }
+    }
+
+    public synchronized void setPointsAtLeast(UUID uuid, String playerName, String seasonId, int minPoints) {
+        if (minPoints <= 0) return;
+        String sql = """
+            INSERT INTO player_season_stats (uuid, season_id, player_name, points, preview_points, preview_participated, pioneer_claimed, updated_at)
+            VALUES (?, ?, ?, ?, 0, 0, 0, ?)
+            ON CONFLICT(uuid, season_id) DO UPDATE SET
+                player_name = excluded.player_name,
+                points = MAX(player_season_stats.points, excluded.points),
+                updated_at = excluded.updated_at
+        """;
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, uuid.toString());
+            ps.setString(2, seasonId);
+            ps.setString(3, playerName);
+            ps.setInt(4, minPoints);
+            ps.setLong(5, System.currentTimeMillis());
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            plugin.getLogger().log(Level.SEVERE, "Lỗi nhập điểm idempotent cho " + playerName, e);
+        }
+    }
+
+    public synchronized String tryReserveShopPurchase(UUID uuid, String playerName, String seasonId, String offerId,
+                                                      String dayKey, int dailyLimit, int seasonLimit,
+                                                      int pointCost, int tokenCost) {
+        try {
+            connection.setAutoCommit(false);
+            if (dailyLimit > 0 && getShopBoughtCount(uuid, seasonId, offerId, dayKey) >= dailyLimit) {
+                connection.rollback();
+                return "LIMIT";
+            }
+            if (seasonLimit > 0 && getShopBoughtCount(uuid, seasonId, offerId, "ALL") >= seasonLimit) {
+                connection.rollback();
+                return "LIMIT";
+            }
+            if (pointCost > 0) {
+                try (PreparedStatement ps = connection.prepareStatement(
+                        "UPDATE player_season_stats SET points = points - ?, updated_at = ? WHERE uuid = ? AND season_id = ? AND points >= ?")) {
+                    ps.setInt(1, pointCost);
+                    ps.setLong(2, System.currentTimeMillis());
+                    ps.setString(3, uuid.toString());
+                    ps.setString(4, seasonId);
+                    ps.setInt(5, pointCost);
+                    if (ps.executeUpdate() <= 0) {
+                        connection.rollback();
+                        return "POINTS";
+                    }
+                }
+            }
+            if (tokenCost > 0) {
+                try (PreparedStatement ps = connection.prepareStatement(
+                        "UPDATE player_legacy_tokens SET tokens = tokens - ?, updated_at = ? WHERE uuid = ? AND tokens >= ?")) {
+                    ps.setInt(1, tokenCost);
+                    ps.setLong(2, System.currentTimeMillis());
+                    ps.setString(3, uuid.toString());
+                    ps.setInt(4, tokenCost);
+                    if (ps.executeUpdate() <= 0) {
+                        connection.rollback();
+                        return "TOKENS";
+                    }
+                }
+            }
+            if (dailyLimit > 0) incrementShopBoughtCount(uuid, seasonId, offerId, dayKey, 1);
+            if (seasonLimit > 0) incrementShopBoughtCount(uuid, seasonId, offerId, "ALL", 1);
+            connection.commit();
+            return "OK";
+        } catch (SQLException e) {
+            try { connection.rollback(); } catch (SQLException ex) { plugin.getLogger().log(Level.WARNING, "Rollback SQLite thất bại", ex); }
+            plugin.getLogger().log(Level.SEVERE, "Lỗi giao dịch mua Shop nguyên tử", e);
+            return "ERROR";
+        } finally {
+            try { connection.setAutoCommit(true); } catch (SQLException ex) { plugin.getLogger().log(Level.WARNING, "Lỗi bật lại autoCommit SQLite", ex); }
         }
     }
 }

@@ -14,6 +14,8 @@ import vn.soramc.soraevent.util.TimeUtil;
 import java.time.ZonedDateTime;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -27,7 +29,7 @@ public final class SeasonManager implements SoraEventAPI {
 
     private final SoraEventPlugin plugin;
     private final DatabaseManager db;
-    private final Map<String, SeasonDefinition> seasons = new LinkedHashMap<>();
+    private final Map<String, SeasonDefinition> seasons = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, EventItemDefinition> itemRegistry = new ConcurrentHashMap<>();
     private final Map<String, EventItemDefinition> legacyNoelIndex = new ConcurrentHashMap<>();
 
@@ -54,7 +56,7 @@ public final class SeasonManager implements SoraEventAPI {
                 }
                 itemRegistry.put(item.getItemId(), item);
                 if (item.getLegacyNoelId() != null && !item.getLegacyNoelId().isBlank()) {
-                    legacyNoelIndex.put(item.getLegacyNoelId().toLowerCase(), item);
+                    legacyNoelIndex.put(item.getLegacyNoelId().toLowerCase(Locale.ROOT), item);
                 }
             }
         }
@@ -88,7 +90,7 @@ public final class SeasonManager implements SoraEventAPI {
 
     @Override
     public Collection<SeasonDefinition> getAllSeasons() {
-        return Collections.unmodifiableCollection(seasons.values());
+        synchronized (seasons) { return List.copyOf(seasons.values()); }
     }
 
     public Optional<EventItemDefinition> getItemDefinition(String itemId) {
@@ -98,7 +100,7 @@ public final class SeasonManager implements SoraEventAPI {
 
     public Optional<EventItemDefinition> getByLegacyNoelId(String legacyId) {
         if (legacyId == null) return Optional.empty();
-        return Optional.ofNullable(legacyNoelIndex.get(legacyId.toLowerCase()));
+        return Optional.ofNullable(legacyNoelIndex.get(legacyId.toLowerCase(Locale.ROOT)));
     }
 
     public Collection<EventItemDefinition> getAllItems() {
@@ -112,7 +114,7 @@ public final class SeasonManager implements SoraEventAPI {
     public Optional<SeasonDefinition> getFeaturedSeason() {
         SeasonDefinition previewCandidate = null;
         SeasonDefinition endedCandidate = null;
-        for (SeasonDefinition def : seasons.values()) {
+        for (SeasonDefinition def : getAllSeasons()) {
             SeasonState st = getSeasonState(def.getSeasonId());
             if (st == SeasonState.ACTIVE) return Optional.of(def);
             if (st == SeasonState.PREVIEW && previewCandidate == null) previewCandidate = def;
@@ -182,12 +184,19 @@ public final class SeasonManager implements SoraEventAPI {
         SeasonState state = getSeasonState(def.getSeasonId());
         boolean previewLocked = (state == SeasonState.PREVIEW);
 
-        ItemStack stack = plugin.getItemFactory().createItem(def, level, previewLocked, false, 0L);
-        stack.setAmount(Math.max(1, amount));
-        Map<Integer, ItemStack> overflow = player.getInventory().addItem(stack);
-        if (!overflow.isEmpty()) {
-            for (ItemStack extra : overflow.values()) {
-                player.getWorld().dropItemNaturally(player.getLocation(), extra);
+        ItemStack prototype = plugin.getItemFactory().createItem(def, level, previewLocked, false, 0L);
+        int remaining = Math.max(1, amount);
+        int maxStack = Math.max(1, prototype.getMaxStackSize());
+        while (remaining > 0) {
+            ItemStack chunk = prototype.clone();
+            int give = Math.min(remaining, maxStack);
+            chunk.setAmount(give);
+            remaining -= give;
+            Map<Integer, ItemStack> overflow = player.getInventory().addItem(chunk);
+            if (!overflow.isEmpty()) {
+                for (ItemStack extra : overflow.values()) {
+                    player.getWorld().dropItemNaturally(player.getLocation(), extra);
+                }
             }
         }
         // Tự động đóng dấu Sổ Sưu Tập khi nhận mới (không đóng dấu đồ dùng thử)

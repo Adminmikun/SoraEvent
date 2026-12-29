@@ -15,6 +15,7 @@ import vn.soramc.soraevent.util.TextUtil;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Xử lý lệnh /event và alias /sukien, /soraevent.
@@ -40,7 +41,7 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
             return true;
         }
 
-        String sub = args[0].toLowerCase();
+        String sub = args[0].toLowerCase(Locale.ROOT);
         switch (sub) {
             case "top" -> {
                 if (!(sender instanceof Player p)) return true;
@@ -90,7 +91,7 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
-        switch (args[1].toLowerCase()) {
+        switch (args[1].toLowerCase(Locale.ROOT)) {
             case "reload" -> {
                 plugin.reloadConfig();
                 sender.sendMessage(TextUtil.color(prefix + plugin.getConfig().getString("messages.reloaded", "&aĐã tải lại!")));
@@ -107,10 +108,11 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
                 }
                 if (args[3].equalsIgnoreCase("AUTO")) {
                     plugin.getSeasonManager().setManualState(seasonId, null);
+                    plugin.getSeasonManager().getSeason(seasonId).ifPresent(d -> plugin.getLifecycleTask().notifyManualStateChange(d, plugin.getSeasonManager().getSeasonState(seasonId)));
                     sender.sendMessage(TextUtil.color(prefix + "&aĐã đưa mùa &e" + seasonId + " &avề lịch tự động UTC+7."));
                 } else {
                     try {
-                        SeasonState st = SeasonState.valueOf(args[3].toUpperCase());
+                        SeasonState st = SeasonState.valueOf(args[3].toUpperCase(Locale.ROOT));
                         plugin.getSeasonManager().setManualState(seasonId, st);
                         plugin.getSeasonManager().getSeason(seasonId).ifPresent(d -> plugin.getLifecycleTask().notifyManualStateChange(d, st));
                         sender.sendMessage(TextUtil.color(prefix + "&aĐã chuyển mùa &e" + seasonId + " &asang trạng thái &b" + st.name()));
@@ -146,7 +148,8 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage(TextUtil.color(prefix + "&cNgười chơi không online: " + args[3]));
                     return;
                 }
-                int amount = parseInt(args[4], 0);
+                int amount = Math.max(-1_000_000, Math.min(1_000_000, parseInt(args[4], 0)));
+                if (amount == 0) { sender.sendMessage(TextUtil.color(prefix + "&cSố Xu Hồi Ức phải khác 0.")); return; }
                 plugin.getDatabaseManager().runAsync(() ->
                         plugin.getDatabaseManager().addLegacyTokens(target.getUniqueId(), target.getName(), amount));
                 sender.sendMessage(TextUtil.color(prefix + "&aĐã cộng &e" + amount + " Xu Hồi Ức &acho &f" + target.getName()));
@@ -165,7 +168,7 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage(TextUtil.color(prefix + "&cKhông tìm thấy mùa: " + args[4]));
                     return;
                 }
-                int amount = parseInt(args[5], 0);
+                int amount = Math.max(-1_000_000, Math.min(1_000_000, parseInt(args[5], 0)));
                 if (amount == 0) {
                     sender.sendMessage(TextUtil.color(prefix + "&cSố điểm phải khác 0."));
                     return;
@@ -191,14 +194,17 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
             }
             case "import" -> {
                 if (args.length >= 3 && args[2].equalsIgnoreCase("soranoel")) {
-                    sender.sendMessage(TextUtil.color(prefix + "&7Đang nhập dữ liệu từ SoraNoelEvent..."));
+                    sender.sendMessage(TextUtil.color(prefix + "&7Đang quét và nhập dữ liệu từ SoraNoelEvent..."));
                     plugin.getDatabaseManager().runAsync(() -> {
-                        int count = plugin.getNoelLegacyBridge().importFromSoraNoelDataYml();
+                        var res = plugin.getNoelLegacyBridge().importFromSoraNoelDataYml();
                         Bukkit.getScheduler().runTask(plugin, () -> {
-                            if (count < 0) {
+                            if (!res.fileFound()) {
                                 sender.sendMessage(TextUtil.color(prefix + "&cKhông tìm thấy file plugins/SoraNoelEvent/data.yml!"));
+                            } else if (res.importedCount() <= 0) {
+                                sender.sendMessage(TextUtil.color(prefix + "&eChưa nhập được người chơi nào (0) — &cKHÔNG xóa folder SoraNoelEvent vội!"));
+                                sender.sendMessage(TextUtil.color(prefix + "&7Các khóa gốc tìm thấy trong data.yml: &f" + String.join(", ", res.detectedRootKeys())));
                             } else {
-                                sender.sendMessage(TextUtil.color(prefix + "&aĐã nhập xong dữ liệu của &e" + count + " &angười chơi từ SoraNoelEvent vào SQLite mùa noel_2026! Giờ bạn có thể xóa folder SoraNoelEvent an toàn."));
+                                sender.sendMessage(TextUtil.color(prefix + "&aĐã nhập xong dữ liệu của &e" + res.importedCount() + " &angười chơi từ SoraNoelEvent vào SQLite mùa noel_2026! Giờ bạn có thể xóa folder SoraNoelEvent an toàn."));
                             }
                         });
                     });
@@ -252,7 +258,7 @@ public final class EventCommand implements CommandExecutor, TabCompleter {
                 plugin.getSeasonManager().getAllItems().stream().map(EventItemDefinition::getItemId).forEach(out::add);
             }
         }
-        String last = args[args.length - 1].toLowerCase();
-        return out.stream().filter(s -> s.toLowerCase().startsWith(last)).toList();
+        String last = args[args.length - 1].toLowerCase(Locale.ROOT);
+        return out.stream().filter(s -> s.toLowerCase(Locale.ROOT).startsWith(last)).toList();
     }
 }

@@ -7,6 +7,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
@@ -176,7 +177,7 @@ public final class EventGuiManager implements Listener {
 
             List<String> lore = new ArrayList<>(offer.getDescription());
             lore.add("");
-            if (offer.getPointCost() > 0) lore.add("&7Giá điểm mùa: &e" + offer.getPointCost());
+            if (!legacyVault && offer.getPointCost() > 0) lore.add("&7Giá điểm mùa: &e" + offer.getPointCost());
             if (offer.getVaultMoneyCost() > 0) lore.add("&7Giá tiền: &a" + String.format("%,.0f$", offer.getVaultMoneyCost()));
             if (offer.getLegacyTokenCost() > 0) lore.add("&7Giá Xu Hồi Ức: &#F4A261" + offer.getLegacyTokenCost());
 
@@ -200,6 +201,13 @@ public final class EventGuiManager implements Listener {
                     false));
         }
 
+        if (offers.isEmpty()) {
+            inv.setItem(22, buildButton(Material.BARRIER, "&7Chưa có vật phẩm nào",
+                    List.of(legacyVault
+                            ? "&7Hiện chưa có vật phẩm hồi ức nào được mở bán."
+                            : "&7Mùa này hiện chưa có vật phẩm trong Shop."), null, null, false));
+        }
+
         inv.setItem(49, buildButton(Material.ARROW, "&eQuay Lại", List.of("&7Về menu chính /event"), "BACK_HUB", seasonId != null ? seasonId : "", false));
         player.openInventory(inv);
     }
@@ -218,7 +226,8 @@ public final class EventGuiManager implements Listener {
         Set<String> unlocked = plugin.getDatabaseManager().getUnlockedCodexItems(player.getUniqueId(), seasonId);
         List<EventItemDefinition> trackables = season.getItems().stream().filter(EventItemDefinition::isCodexTrackable).toList();
         int total = trackables.size();
-        int percent = total == 0 ? 100 : (int) Math.round((unlocked.size() * 100.0) / total);
+        long validUnlocked = trackables.stream().filter(i -> unlocked.contains(i.getItemId())).count();
+        int percent = total == 0 ? 100 : (int) Math.min(100, Math.round((validUnlocked * 100.0) / total));
 
         int slot = 10;
         for (EventItemDefinition item : trackables) {
@@ -351,14 +360,25 @@ public final class EventGuiManager implements Listener {
                     !onCd));
         }
 
+        if (slot == 10) {
+            inv.setItem(22, buildButton(Material.BARRIER, "&7Chưa có đồ dùng thử",
+                    List.of("&7Mùa này chưa cấu hình vật phẩm dùng thử."), null, null, false));
+        }
+
         inv.setItem(49, buildButton(Material.ARROW, "&eQuay Lại", List.of("&7Về menu chính /event"), "BACK_HUB", seasonId, false));
         player.openInventory(inv);
     }
 
     @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        clickCooldowns.remove(event.getPlayer().getUniqueId());
+    }
+
+    @EventHandler
     public void onClick(InventoryClickEvent event) {
-        if (!(event.getInventory().getHolder() instanceof EventGuiHolder holder)) return;
+        if (!(event.getInventory().getHolder() instanceof EventGuiHolder)) return;
         event.setCancelled(true);
+        if (event.getClickedInventory() == null || !(event.getClickedInventory().getHolder() instanceof EventGuiHolder)) return;
         if (!(event.getWhoClicked() instanceof Player player)) return;
 
         ItemStack clicked = event.getCurrentItem();
@@ -411,7 +431,7 @@ public final class EventGuiManager implements Listener {
         boolean foundInInv = false;
         for (ItemStack stack : player.getInventory().getContents()) {
             if (stack == null || stack.getType().isAir()) continue;
-            if (plugin.getItemFactory().isTrialItem(stack)) continue;
+            if (plugin.getItemFactory().isTrialItem(stack) || plugin.getItemFactory().isPreviewLocked(stack)) continue;
             Optional<String> foundId = plugin.getItemFactory().getEventItemId(stack);
             if (foundId.isPresent() && foundId.get().equals(itemId)) {
                 foundInInv = true;
@@ -420,12 +440,23 @@ public final class EventGuiManager implements Listener {
         }
         if (!foundInInv) {
             player.sendMessage(TextUtil.color(plugin.getConfig().getString("prefix", "")
-                    + "&cBạn cần mang vật phẩm này trong túi đồ để đóng dấu (không bị mất đồ)!"));
+                    + "&cBạn cần mang vật phẩm này trong túi đồ (không phải đồ dùng thử/PREVIEW) để đóng dấu!"));
             return;
         }
         plugin.getSeasonManager().getItemDefinition(itemId).ifPresent(def -> {
-            plugin.getSeasonManager().unlockCodexAndNotify(player, def);
-            Bukkit.getScheduler().runTaskLater(plugin, () -> openCodex(player, seasonId), 3L);
+            if (!seasonId.equals(def.getSeasonId())) return;
+            plugin.getDatabaseManager().runAsync(() -> {
+                plugin.getDatabaseManager().unlockCodexItem(player.getUniqueId(), seasonId, itemId);
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (!player.isOnline()) return;
+                    String seasonName = plugin.getSeasonManager().getSeason(seasonId).map(SeasonDefinition::getDisplayName).orElse(seasonId);
+                    String msg = plugin.getConfig().getString("messages.codex-unlocked",
+                            "&a[Sổ Sưu Tập] &fBạn vừa đóng dấu vật phẩm &e%item% &fvào mùa &b%season%&f!");
+                    player.sendMessage(TextUtil.color(plugin.getConfig().getString("prefix", "")
+                            + msg.replace("%item%", def.getDisplayName()).replace("%season%", seasonName)));
+                    openCodex(player, seasonId);
+                });
+            });
         });
     }
 
@@ -441,6 +472,20 @@ public final class EventGuiManager implements Listener {
                 .filter(m -> m.getMilestoneId().equals(milestoneId)).findFirst().orElse(null);
         if (ms == null) return;
 
+        List<EventItemDefinition> trackables = opt.get().getItems().stream().filter(EventItemDefinition::isCodexTrackable).toList();
+        Set<String> unlocked = plugin.getDatabaseManager().getUnlockedCodexItems(player.getUniqueId(), seasonId);
+        long validUnlocked = trackables.stream().filter(i -> unlocked.contains(i.getItemId())).count();
+        int percent = trackables.isEmpty() ? 100 : (int) Math.min(100, Math.round((validUnlocked * 100.0) / trackables.size()));
+        if (percent < ms.getRequiredPercent()) {
+            player.sendMessage(TextUtil.color(plugin.getConfig().getString("prefix", "")
+                    + "&cBạn chưa đạt đủ mốc sưu tầm (" + percent + "% / " + ms.getRequiredPercent() + "%)."));
+            return;
+        }
+        if (ms.getVaultMoneyReward() > 0 && !plugin.getHookManager().hasEconomy()) {
+            player.sendMessage(TextUtil.color(plugin.getConfig().getString("prefix", "")
+                    + "&cHệ thống kinh tế Vault chưa sẵn sàng, vui lòng thử lại sau."));
+            return;
+        }
         if (!plugin.getDatabaseManager().claimCodexMilestone(player.getUniqueId(), seasonId, milestoneId)) return;
 
         if (ms.getVaultMoneyReward() > 0) {
@@ -450,7 +495,7 @@ public final class EventGuiManager implements Listener {
             plugin.getHookManager().grantDeluxeTag(player, ms.getDeluxeTagId());
         }
         for (String cmd : ms.getCommands()) {
-            Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd.replace("%player%", player.getName()));
+            plugin.getHookManager().dispatchRewardCommand(player, cmd);
         }
         String msg = plugin.getConfig().getString("messages.codex-milestone-claimed", "&aBạn đã nhận thưởng mốc &e%title%!");
         player.sendMessage(TextUtil.color(plugin.getConfig().getString("prefix", "") + msg.replace("%title%", ms.getTitle())));
@@ -476,49 +521,51 @@ public final class EventGuiManager implements Listener {
         ShopOffer offer = opt.get().getShopOffers().stream()
                 .filter(o -> o.getOfferId().equals(offerId)).findFirst().orElse(null);
         if (offer == null) return;
+        if (legacyVault && !offer.isAvailableInLegacyVault()) {
+            sendMsg(player, "messages.no-permission", "");
+            return;
+        }
 
+        int pointCost = legacyVault ? 0 : Math.max(0, offer.getPointCost());
+        int tokenCost = Math.max(0, offer.getLegacyTokenCost());
+        double moneyCost = Math.max(0.0, offer.getVaultMoneyCost());
+        if (legacyVault && tokenCost <= 0 && moneyCost <= 0.0) {
+            player.sendMessage(TextUtil.color(plugin.getConfig().getString("prefix", "")
+                    + "&cVật phẩm này chưa cấu hình giá đổi trong Kho Hồi Ức!"));
+            return;
+        }
+
+        if (moneyCost > 0 && !plugin.getHookManager().hasEnoughMoney(player, moneyCost)) {
+            sendMsg(player, "messages.shop-not-enough-money", String.format("%,.0f", moneyCost));
+            return;
+        }
+
+        // 1. Giữ chỗ & trừ điểm/Xu/giới hạn bằng 1 transaction SQLite nguyên tử (chống race condition dupe)
         String today = TimeUtil.todayKeyVn();
-        if (offer.getDailyLimit() > 0 && plugin.getDatabaseManager().getShopBoughtCount(player.getUniqueId(), seasonId, offerId, today) >= offer.getDailyLimit()) {
-            sendMsg(player, "messages.shop-limit-reached", "");
-            return;
+        String reserveResult = plugin.getDatabaseManager().tryReserveShopPurchase(
+                player.getUniqueId(), player.getName(), seasonId, offerId, today,
+                offer.getDailyLimit(), offer.getSeasonLimit(), pointCost, tokenCost
+        );
+        switch (reserveResult) {
+            case "LIMIT" -> { sendMsg(player, "messages.shop-limit-reached", ""); return; }
+            case "POINTS" -> { sendMsg(player, "messages.shop-not-enough-points", String.valueOf(pointCost)); return; }
+            case "TOKENS" -> { sendMsg(player, "messages.shop-not-enough-tokens", String.valueOf(tokenCost)); return; }
+            case "OK" -> {}
+            default -> {
+                player.sendMessage(TextUtil.color(plugin.getConfig().getString("prefix", "") + "&cGiao dịch tạm lỗi, vui lòng thử lại!"));
+                return;
+            }
         }
-        if (offer.getSeasonLimit() > 0 && plugin.getDatabaseManager().getShopBoughtCount(player.getUniqueId(), seasonId, offerId, "ALL") >= offer.getSeasonLimit()) {
-            sendMsg(player, "messages.shop-limit-reached", "");
-            return;
-        }
-        if (offer.getPointCost() > 0 && plugin.getDatabaseManager().getPoints(player.getUniqueId(), seasonId) < offer.getPointCost()) {
-            sendMsg(player, "messages.shop-not-enough-points", String.valueOf(offer.getPointCost()));
-            return;
-        }
-        if (offer.getLegacyTokenCost() > 0 && plugin.getDatabaseManager().getLegacyTokens(player.getUniqueId()) < offer.getLegacyTokenCost()) {
-            sendMsg(player, "messages.shop-not-enough-tokens", String.valueOf(offer.getLegacyTokenCost()));
-            return;
-        }
-        if (offer.getVaultMoneyCost() > 0 && !plugin.getHookManager().hasEnoughMoney(player, offer.getVaultMoneyCost())) {
-            sendMsg(player, "messages.shop-not-enough-money", String.format("%,.0f", offer.getVaultMoneyCost()));
+
+        // 2. Trừ tiền Vault & kiểm tra kết quả boolean — hoàn điểm/Xu nếu Vault từ chối
+        if (moneyCost > 0 && !plugin.getHookManager().withdrawMoney(player, moneyCost)) {
+            if (pointCost > 0) plugin.getDatabaseManager().addPoints(player.getUniqueId(), player.getName(), seasonId, pointCost, false);
+            if (tokenCost > 0) plugin.getDatabaseManager().addLegacyTokens(player.getUniqueId(), player.getName(), tokenCost);
+            sendMsg(player, "messages.shop-not-enough-money", String.format("%,.0f", moneyCost));
             return;
         }
 
-        // Trừ chi phí
-        if (offer.getPointCost() > 0) {
-            plugin.getDatabaseManager().addPoints(player.getUniqueId(), player.getName(), seasonId, -offer.getPointCost(), false);
-        }
-        if (offer.getLegacyTokenCost() > 0) {
-            plugin.getDatabaseManager().addLegacyTokens(player.getUniqueId(), player.getName(), -offer.getLegacyTokenCost());
-        }
-        if (offer.getVaultMoneyCost() > 0) {
-            plugin.getHookManager().withdrawMoney(player, offer.getVaultMoneyCost());
-        }
-
-        // Ghi nhận giới hạn
-        if (offer.getDailyLimit() > 0) {
-            plugin.getDatabaseManager().incrementShopBoughtCount(player.getUniqueId(), seasonId, offerId, today, 1);
-        }
-        if (offer.getSeasonLimit() > 0) {
-            plugin.getDatabaseManager().incrementShopBoughtCount(player.getUniqueId(), seasonId, offerId, "ALL", 1);
-        }
-
-        // Trao quà
+        // 3. Trao quà
         if (offer.getRewardItemId() != null && !offer.getRewardItemId().isBlank()) {
             plugin.getSeasonManager().giveEventItem(player, offer.getRewardItemId(), 1, offer.getRewardAmount());
         }
@@ -526,7 +573,7 @@ public final class EventGuiManager implements Listener {
             plugin.getHookManager().grantDeluxeTag(player, offer.getRewardTagId());
         }
         for (String cmd : offer.getRewardCommands()) {
-            Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd.replace("%player%", player.getName()));
+            plugin.getHookManager().dispatchRewardCommand(player, cmd);
         }
 
         String msg = plugin.getConfig().getString("messages.shop-purchased", "&aĐổi thành công &f%item% &ax%amount%&a!")
@@ -563,6 +610,11 @@ public final class EventGuiManager implements Listener {
         long expireAt = System.currentTimeMillis() + (durMins * 60_000L);
         long nextCd = System.currentTimeMillis() + (cdMins * 60_000L);
 
+        if (player.getInventory().firstEmpty() == -1) {
+            player.sendMessage(TextUtil.color(plugin.getConfig().getString("prefix", "")
+                    + "&cTúi đồ của bạn đang đầy! Hãy dọn trống ít nhất 1 ô trước khi mượn đồ dùng thử."));
+            return;
+        }
         ItemStack trialStack = plugin.getItemFactory().createItem(opt.get(), 1, false, true, expireAt);
         player.getInventory().addItem(trialStack);
         plugin.getDatabaseManager().setTrialCooldownUntil(player.getUniqueId(), seasonId, itemId, nextCd);

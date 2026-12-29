@@ -1,7 +1,5 @@
 package vn.soramc.soraevent.legacy;
 
-import org.bukkit.Bukkit;
-import org.bukkit.OfflinePlayer;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import vn.soramc.soraevent.SoraEventPlugin;
@@ -13,18 +11,34 @@ import vn.soramc.soraevent.api.SkillSpec;
 import vn.soramc.soraevent.api.SkillType;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
  * Cầu nối tương thích ngược (Legacy Bridge) cho plugin SoraNoelEvent cũ.
- * - Đăng ký sẵn định nghĩa mùa noel_2026 (Chùy Băng Giá, vũ khí/giáp Noel) để xóa SoraNoelEvent.jar đồ vẫn sống 100%.
- * - Hỗ trợ lệnh /event admin import soranoel để nhập điểm & lịch sử từ plugins/SoraNoelEvent/data.yml vào SQLite.
+ * - Đăng ký sẵn định nghĩa mùa noel_2026 (Chùy Băng Giá, Kiếm Tuyết Noel) để xóa SoraNoelEvent.jar đồ vẫn sống 100%.
+ * - Hỗ trợ lệnh /event admin import soranoel với bộ quét đệ quy thông minh mọi cấu trúc data.yml.
  */
 public final class NoelLegacyBridge {
 
     public static final String NOEL_SEASON_ID = "noel_2026";
+    private static final List<String> POINT_KEYS = List.of(
+            "points", "point", "score", "scores", "diem", "snowflakes", "snowflake",
+            "candy", "candies", "keo", "gifts", "gift", "qua", "total", "total_points",
+            "total-points", "boss-damage", "boss_damage", "damage", "kills", "boss_kills",
+            "boss-kills", "collected", "exp", "tokens", "xu"
+    );
+    private static final Set<String> IGNORED_NUMERIC_KEYS = Set.of(
+            "last_claim", "last-claim", "cooldown", "timestamp", "updated_at", "created_at", "last_login"
+    );
+
+    public record ImportResult(int importedCount, boolean fileFound, List<String> detectedRootKeys) {}
+
     private final SoraEventPlugin plugin;
 
     public NoelLegacyBridge(SoraEventPlugin plugin) {
@@ -89,47 +103,107 @@ public final class NoelLegacyBridge {
     }
 
     /**
-     * Đọc file plugins/SoraNoelEvent/data.yml và nhập điểm vào bảng noel_2026 trong SQLite.
-     * @return số lượng người chơi đã nhập thành công, hoặc -1 nếu không tìm thấy file.
+     * Quét thông minh file plugins/SoraNoelEvent/data.yml (hỗ trợ nhiều cấu trúc lưu trữ khác nhau).
+     * An toàn gọi từ async thread (không gọi blocking network lookup).
      */
-    public int importFromSoraNoelDataYml() {
+    public ImportResult importFromSoraNoelDataYml() {
         File pluginsDir = plugin.getDataFolder().getParentFile();
         File dataFile = new File(new File(pluginsDir, "SoraNoelEvent"), "data.yml");
         if (!dataFile.exists()) {
-            return -1;
-        }
-        YamlConfiguration yml = YamlConfiguration.loadConfiguration(dataFile);
-        ConfigurationSection playersSec = yml.getConfigurationSection("players");
-        if (playersSec == null) {
-            playersSec = yml;
+            return new ImportResult(0, false, List.of());
         }
 
+        YamlConfiguration yml = YamlConfiguration.loadConfiguration(dataFile);
+        List<String> rootKeys = new ArrayList<>(yml.getKeys(false));
+
+        Map<UUID, Integer> collectedPoints = new HashMap<>();
+        Map<UUID, String> collectedNames = new HashMap<>();
+        scanSectionForPlayers(yml, collectedPoints, collectedNames, 0);
+
         int imported = 0;
-        for (String key : playersSec.getKeys(false)) {
-            UUID uuid;
-            try {
-                uuid = UUID.fromString(key);
-            } catch (IllegalArgumentException ignored) {
+        for (Map.Entry<UUID, Integer> entry : collectedPoints.entrySet()) {
+            UUID uuid = entry.getKey();
+            int pts = entry.getValue();
+            if (pts <= 0) continue;
+
+            String name = collectedNames.get(uuid);
+            if (name == null || name.isBlank()) {
+                name = uuid.toString().substring(0, 8);
+            }
+            // Dùng setPointsAtLeast (idempotent) để chạy import lại 2 lần KHÔNG bao giờ bị nhân đôi điểm
+            plugin.getDatabaseManager().setPointsAtLeast(uuid, name, NOEL_SEASON_ID, pts);
+            imported++;
+        }
+
+        return new ImportResult(imported, true, rootKeys);
+    }
+
+    private void scanSectionForPlayers(ConfigurationSection section, Map<UUID, Integer> pointsMap, Map<UUID, String> namesMap, int depth) {
+        if (section == null || depth > 4) return;
+
+        for (String key : section.getKeys(false)) {
+            UUID parsedUuid = tryParseUuid(key);
+            if (parsedUuid != null) {
+                int pts = extractPoints(section, key);
+                if (pts > 0) {
+                    pointsMap.merge(parsedUuid, pts, Integer::max);
+                }
+                ConfigurationSection sub = section.getConfigurationSection(key);
+                if (sub != null) {
+                    String n = sub.getString("name", sub.getString("player", sub.getString("username", null)));
+                    if (n != null && !n.isBlank()) {
+                        namesMap.put(parsedUuid, n);
+                    }
+                }
                 continue;
             }
-            ConfigurationSection pSec = playersSec.getConfigurationSection(key);
-            int points = 0;
-            String name = null;
-            if (pSec != null) {
-                points = pSec.getInt("points", pSec.getInt("score", pSec.getInt("snowflakes", 0)));
-                name = pSec.getString("name", null);
-            } else if (playersSec.isInt(key)) {
-                points = playersSec.getInt(key);
-            }
-            if (name == null || name.isBlank()) {
-                OfflinePlayer op = Bukkit.getOfflinePlayer(uuid);
-                name = op.getName() != null ? op.getName() : uuid.toString().substring(0, 8);
-            }
-            if (points > 0) {
-                plugin.getDatabaseManager().addPoints(uuid, name, NOEL_SEASON_ID, points, false);
-                imported++;
+
+            ConfigurationSection child = section.getConfigurationSection(key);
+            if (child != null) {
+                scanSectionForPlayers(child, pointsMap, namesMap, depth + 1);
             }
         }
-        return imported;
+    }
+
+    private int extractPoints(ConfigurationSection parent, String key) {
+        if (parent.isInt(key)) return parent.getInt(key);
+        if (parent.isLong(key)) return (int) Math.min(Integer.MAX_VALUE, parent.getLong(key));
+        if (parent.isDouble(key)) return (int) Math.round(parent.getDouble(key));
+
+        ConfigurationSection sec = parent.getConfigurationSection(key);
+        if (sec == null) return 0;
+
+        // 1. Ưu tiên đọc theo danh sách khóa điểm phổ biến
+        for (String pk : POINT_KEYS) {
+            if (sec.contains(pk)) {
+                if (sec.isInt(pk)) return Math.max(0, sec.getInt(pk));
+                if (sec.isDouble(pk)) return Math.max(0, (int) Math.round(sec.getDouble(pk)));
+                if (sec.isLong(pk)) return (int) Math.max(0, Math.min(Integer.MAX_VALUE, sec.getLong(pk)));
+            }
+        }
+
+        // 2. Fallback: tìm khóa số dương hợp lệ bất kỳ trong section của người chơi (bỏ qua timestamp)
+        int best = 0;
+        for (String k : sec.getKeys(false)) {
+            String lower = k.toLowerCase(Locale.ROOT);
+            if (IGNORED_NUMERIC_KEYS.contains(lower) || lower.contains("time") || lower.contains("date")) continue;
+            if (sec.isInt(k)) {
+                int v = sec.getInt(k);
+                if (v > best && v < 100_000_000) best = v;
+            } else if (sec.isDouble(k)) {
+                int v = (int) Math.round(sec.getDouble(k));
+                if (v > best && v < 100_000_000) best = v;
+            }
+        }
+        return best;
+    }
+
+    private UUID tryParseUuid(String raw) {
+        if (raw == null || raw.length() != 36) return null;
+        try {
+            return UUID.fromString(raw);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 }

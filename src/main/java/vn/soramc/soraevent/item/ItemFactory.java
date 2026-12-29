@@ -19,6 +19,7 @@ import vn.soramc.soraevent.util.TimeUtil;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -83,7 +84,7 @@ public final class ItemFactory {
         if (def.getEnchants() != null && !def.getEnchants().isEmpty()) {
             var enchantRegistry = RegistryAccess.registryAccess().getRegistry(RegistryKey.ENCHANTMENT);
             for (Map.Entry<String, Integer> e : def.getEnchants().entrySet()) {
-                NamespacedKey key = NamespacedKey.minecraft(e.getKey().toLowerCase());
+                NamespacedKey key = NamespacedKey.fromString(e.getKey().toLowerCase(Locale.ROOT));
                 Enchantment ench = enchantRegistry.get(key);
                 if (ench != null && e.getValue() > 0) {
                     meta.addEnchant(ench, e.getValue(), true);
@@ -125,28 +126,22 @@ public final class ItemFactory {
         PersistentDataContainer pdc = meta.getPersistentDataContainer();
         boolean changed = false;
 
-        // 1. Legacy Bridge: kiểm tra xem có phải đồ cũ từ SoraNoelEvent không
+        // 1. Legacy Bridge: nhận diện mọi khóa PDC thuộc namespace soranoelevent
         String itemId = pdc.get(keys.itemId, PersistentDataType.STRING);
         if (itemId == null) {
-            String legacyId = pdc.get(keys.legacyNoelItemId, PersistentDataType.STRING);
-            if (legacyId == null) {
-                legacyId = pdc.get(keys.legacyNoelItemType, PersistentDataType.STRING);
-            }
-            if (legacyId != null) {
-                Optional<EventItemDefinition> mapped = plugin.getSeasonManager().getByLegacyNoelId(legacyId);
-                if (mapped.isPresent()) {
-                    int lvl = pdc.getOrDefault(keys.legacyNoelLevel, PersistentDataType.INTEGER, 1);
-                    pdc.set(keys.itemId, PersistentDataType.STRING, mapped.get().getItemId());
-                    pdc.set(keys.seasonId, PersistentDataType.STRING, mapped.get().getSeasonId());
-                    pdc.set(keys.level, PersistentDataType.INTEGER, Math.max(1, lvl));
-                    itemId = mapped.get().getItemId();
-                    changed = true;
-                }
+            Optional<EventItemDefinition> mapped = detectLegacyNoelDefinition(pdc);
+            if (mapped.isPresent()) {
+                int lvl = detectLegacyNoelLevel(pdc);
+                pdc.set(keys.itemId, PersistentDataType.STRING, mapped.get().getItemId());
+                pdc.set(keys.seasonId, PersistentDataType.STRING, mapped.get().getSeasonId());
+                pdc.set(keys.level, PersistentDataType.INTEGER, Math.max(1, lvl));
+                itemId = mapped.get().getItemId();
+                changed = true;
             }
         }
 
         // 2. Tự động gỡ preview_locked khi mùa đã chuyển sang ACTIVE hoặc ENDED
-        if (itemId != null && isPreviewLocked(stack)) {
+        if (itemId != null && pdc.has(keys.previewLocked, PersistentDataType.BYTE)) {
             String seasonId = pdc.get(keys.seasonId, PersistentDataType.STRING);
             if (seasonId != null) {
                 SeasonState st = plugin.getSeasonManager().getSeasonState(seasonId);
@@ -182,12 +177,7 @@ public final class ItemFactory {
         if (id != null) return Optional.of(id);
 
         // Fallback đọc nhanh Legacy Noel nếu chưa kịp sync
-        String legacyId = pdc.get(keys.legacyNoelItemId, PersistentDataType.STRING);
-        if (legacyId == null) legacyId = pdc.get(keys.legacyNoelItemType, PersistentDataType.STRING);
-        if (legacyId != null) {
-            return plugin.getSeasonManager().getByLegacyNoelId(legacyId).map(EventItemDefinition::getItemId);
-        }
-        return Optional.empty();
+        return detectLegacyNoelDefinition(pdc).map(EventItemDefinition::getItemId);
     }
 
     public int getItemLevel(ItemStack stack) {
@@ -196,7 +186,7 @@ public final class ItemFactory {
         if (pdc.has(keys.level, PersistentDataType.INTEGER)) {
             return Math.max(1, pdc.getOrDefault(keys.level, PersistentDataType.INTEGER, 1));
         }
-        return Math.max(1, pdc.getOrDefault(keys.legacyNoelLevel, PersistentDataType.INTEGER, 1));
+        return detectLegacyNoelLevel(pdc);
     }
 
     public boolean isTrialItem(ItemStack stack) {
@@ -212,5 +202,47 @@ public final class ItemFactory {
     public boolean isPreviewLocked(ItemStack stack) {
         if (stack == null || stack.getType().isAir() || !stack.hasItemMeta()) return false;
         return stack.getItemMeta().getPersistentDataContainer().has(keys.previewLocked, PersistentDataType.BYTE);
+    }
+
+    private Optional<EventItemDefinition> detectLegacyNoelDefinition(PersistentDataContainer pdc) {
+        String direct = pdc.get(keys.legacyNoelItemId, PersistentDataType.STRING);
+        if (direct == null) direct = pdc.get(keys.legacyNoelItemType, PersistentDataType.STRING);
+        if (direct != null) {
+            Optional<EventItemDefinition> exact = plugin.getSeasonManager().getByLegacyNoelId(direct);
+            if (exact.isPresent()) return exact;
+        }
+        for (NamespacedKey k : pdc.getKeys()) {
+            if (!"soranoelevent".equalsIgnoreCase(k.getNamespace())) continue;
+            String kn = k.getKey().toLowerCase(Locale.ROOT);
+            if (!kn.equals("item_id") && !kn.equals("item_type") && !kn.equals("id") && !kn.equals("type")) continue;
+            String val = pdc.get(k, PersistentDataType.STRING);
+            if (val == null) continue;
+            String lower = val.toLowerCase(Locale.ROOT);
+            Optional<EventItemDefinition> exact = plugin.getSeasonManager().getByLegacyNoelId(lower);
+            if (exact.isPresent()) return exact;
+            if (lower.contains("chuy") || lower.contains("mace") || lower.contains("bang")) {
+                return plugin.getSeasonManager().getItemDefinition("noel_chuy_bang_gia");
+            }
+            if (lower.contains("kiem") || lower.contains("sword") || lower.contains("tuyet")) {
+                return plugin.getSeasonManager().getItemDefinition("noel_kiem_tuyet");
+            }
+        }
+        return Optional.empty();
+    }
+
+    private int detectLegacyNoelLevel(PersistentDataContainer pdc) {
+        if (pdc.has(keys.legacyNoelLevel, PersistentDataType.INTEGER)) {
+            return Math.max(1, pdc.getOrDefault(keys.legacyNoelLevel, PersistentDataType.INTEGER, 1));
+        }
+        for (NamespacedKey k : pdc.getKeys()) {
+            if (!"soranoelevent".equalsIgnoreCase(k.getNamespace())) continue;
+            String kn = k.getKey().toLowerCase(Locale.ROOT);
+            if (!kn.equals("item_id") && !kn.equals("item_type") && !kn.equals("id") && !kn.equals("type")) continue;
+            String keyLower = k.getKey().toLowerCase(Locale.ROOT);
+            if ((keyLower.contains("level") || keyLower.contains("lvl")) && pdc.has(k, PersistentDataType.INTEGER)) {
+                return Math.max(1, pdc.getOrDefault(k, PersistentDataType.INTEGER, 1));
+            }
+        }
+        return 1;
     }
 }

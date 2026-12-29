@@ -125,7 +125,7 @@ public final class SeasonLifecycleTask {
                 }
                 for (String cmd : cmds) {
                     if (cmd != null && !cmd.isBlank()) {
-                        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd.replace("%player%", player.getName()));
+                        plugin.getHookManager().dispatchRewardCommand(player, cmd);
                     }
                 }
 
