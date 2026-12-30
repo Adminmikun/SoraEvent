@@ -12,6 +12,7 @@ import vn.soramc.soraevent.gui.EventGuiManager;
 import vn.soramc.soraevent.hook.HookManager;
 import vn.soramc.soraevent.item.ItemFactory;
 import vn.soramc.soraevent.item.PdcKeys;
+import vn.soramc.soraevent.legacy.LegacyItemCaptureManager;
 import vn.soramc.soraevent.legacy.NoelLegacyBridge;
 import vn.soramc.soraevent.preview.PreviewGuardListener;
 import vn.soramc.soraevent.skill.SkillEngine;
@@ -20,7 +21,7 @@ import vn.soramc.soraevent.storage.DatabaseManager;
 import java.util.logging.Level;
 
 /**
- * SoraEvent v1.0.0 — Trái tim vận hành hệ thống sự kiện theo mùa của SoraMC.
+ * SoraEvent v1.1.2 — Trái tim vận hành hệ thống sự kiện theo mùa của SoraMC.
  */
 public final class SoraEventPlugin extends JavaPlugin {
 
@@ -35,6 +36,7 @@ public final class SoraEventPlugin extends JavaPlugin {
     private PreviewGuardListener previewGuardListener;
     private EventGuiManager guiManager;
     private NoelLegacyBridge noelLegacyBridge;
+    private LegacyItemCaptureManager legacyCaptureManager;
     private SeasonLifecycleTask lifecycleTask;
 
     public static SoraEventPlugin getInstance() {
@@ -67,12 +69,24 @@ public final class SoraEventPlugin extends JavaPlugin {
         this.previewGuardListener = new PreviewGuardListener(this);
         this.guiManager = new EventGuiManager(this);
         this.noelLegacyBridge = new NoelLegacyBridge(this);
+        this.legacyCaptureManager = new LegacyItemCaptureManager(this);
         this.lifecycleTask = new SeasonLifecycleTask(this);
 
         // Nạp lại toàn bộ snapshot mùa cũ từ SQLite (kể cả khi plugin phụ đã bị xóa)
         this.seasonManager.loadSnapshotsFromDb();
-        // Đảm bảo mùa Noel 2026 luôn có mặt cho Legacy Bridge
+        // Đảm bảo mùa Noel 2026 (đủ 14 vật phẩm) luôn có mặt cho Legacy Bridge
         this.noelLegacyBridge.ensureNoelLegacySeasonRegistered();
+        // Nạp các vật phẩm & skill đã capture từ plugins/SoraEvent/legacy-items.yml
+        this.legacyCaptureManager.loadFromYaml();
+
+        // Tự động nhập dữ liệu SoraNoelEvent/data.yml nếu tồn tại (idempotent, chạy async không lag main thread)
+        this.databaseManager.runAsync(() -> {
+            var res = this.noelLegacyBridge.importFromSoraNoelDataYml();
+            if (res.fileFound() && (res.importedCount() > 0 || res.codexUnlocks() > 0)) {
+                getLogger().info("[Auto-Import SoraNoelEvent] Đã tự động đồng bộ " + res.importedCount()
+                        + " người chơi và " + res.codexUnlocks() + " lượt mở khóa Sổ Sưu Tập mới từ plugins/SoraNoelEvent/data.yml!");
+            }
+        });
 
         // Đăng ký dịch vụ API cho các plugin phụ (VD: SoraTet2027.jar)
         Bukkit.getServicesManager().register(SoraEventAPI.class, this.seasonManager, this, ServicePriority.Normal);
@@ -96,7 +110,7 @@ public final class SoraEventPlugin extends JavaPlugin {
             cmd.setTabCompleter(executor);
         }
 
-        getLogger().info("SoraEvent v" + getPluginMeta().getVersion() + " đã khởi động thành công (UTC+7 / SQLite WAL / Cross-Play)!");
+        getLogger().info("SoraEvent v" + getPluginMeta().getVersion() + " đã khởi động thành công (UTC+7 / SQLite WAL / Auto-Import Noel / Legacy Capture)!");
     }
 
     @Override
@@ -116,5 +130,6 @@ public final class SoraEventPlugin extends JavaPlugin {
     public HookManager getHookManager() { return hookManager; }
     public EventGuiManager getGuiManager() { return guiManager; }
     public NoelLegacyBridge getNoelLegacyBridge() { return noelLegacyBridge; }
+    public LegacyItemCaptureManager getLegacyCaptureManager() { return legacyCaptureManager; }
     public SeasonLifecycleTask getLifecycleTask() { return lifecycleTask; }
 }

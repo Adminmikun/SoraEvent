@@ -2,13 +2,14 @@ package vn.soramc.soraevent.api;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
  * Định nghĩa chuẩn của một vật phẩm sự kiện.
- * Khi plugin phụ đăng ký mùa mới, SoraEvent Core tự động lưu snapshot lớp này vào SQLite.
- * Khi xóa plugin phụ, Core vẫn tạo, đồng bộ và chạy kỹ năng vật phẩm này bình thường.
+ * Khi plugin phụ đăng ký mùa mới hoặc admin capture đồ cũ, SoraEvent Core lưu snapshot lớp này vào SQLite.
+ * Khi xóa plugin gốc, Core vẫn nhận diện PDC, đồng bộ và chạy kỹ năng vật phẩm này bình thường.
  */
 public final class EventItemDefinition {
     private String itemId;
@@ -25,6 +26,12 @@ public final class EventItemDefinition {
     private boolean trialAllowed = false;
     private boolean codexTrackable = true;
     private String legacyNoelId;
+    /** Bảng khớp khóa PDC gốc của bất kỳ plugin nào: "namespace:key" -> "giá_trị" hoặc "*" (khớp mọi giá trị) */
+    private Map<String, String> legacyPdcMatchers = new LinkedHashMap<>();
+    /** Khóa PDC chứa cấp độ của vật phẩm cũ (VD: "soranoelevent:level") */
+    private String legacyLevelKey;
+    /** Chuỗi tên hiển thị dự phòng (không màu) nếu vật phẩm cũ không gắn khóa PDC */
+    private String legacyNameContains;
 
     public EventItemDefinition() {}
 
@@ -69,4 +76,20 @@ public final class EventItemDefinition {
 
     public String getLegacyNoelId() { return legacyNoelId; }
     public EventItemDefinition setLegacyNoelId(String legacyNoelId) { this.legacyNoelId = legacyNoelId; return this; }
+
+    public Map<String, String> getLegacyPdcMatchers() {
+        if (legacyPdcMatchers == null) legacyPdcMatchers = new LinkedHashMap<>();
+        return legacyPdcMatchers;
+    }
+
+    public EventItemDefinition setLegacyPdcMatchers(Map<String, String> legacyPdcMatchers) {
+        this.legacyPdcMatchers = legacyPdcMatchers != null ? new LinkedHashMap<>(legacyPdcMatchers) : new LinkedHashMap<>();
+        return this;
+    }
+
+    public String getLegacyLevelKey() { return legacyLevelKey; }
+    public EventItemDefinition setLegacyLevelKey(String legacyLevelKey) { this.legacyLevelKey = legacyLevelKey; return this; }
+
+    public String getLegacyNameContains() { return legacyNameContains; }
+    public EventItemDefinition setLegacyNameContains(String legacyNameContains) { this.legacyNameContains = legacyNameContains; return this; }
 }

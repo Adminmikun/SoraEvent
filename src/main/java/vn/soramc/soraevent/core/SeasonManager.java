@@ -1,29 +1,35 @@
 package vn.soramc.soraevent.core;
 
 import org.bukkit.Bukkit;
+import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataContainer;
 import vn.soramc.soraevent.SoraEventPlugin;
 import vn.soramc.soraevent.api.EventItemDefinition;
 import vn.soramc.soraevent.api.SeasonDefinition;
 import vn.soramc.soraevent.api.SeasonState;
 import vn.soramc.soraevent.api.SoraEventAPI;
+import vn.soramc.soraevent.item.ItemFactory;
 import vn.soramc.soraevent.storage.DatabaseManager;
+import vn.soramc.soraevent.util.TextUtil;
 import vn.soramc.soraevent.util.TimeUtil;
 
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Quản lý vòng đời tất cả các mùa sự kiện (cả mùa đang cài plugin phụ lẫn mùa cũ đọc từ SQLite snapshot).
+ * Quản lý vòng đời tất cả các mùa sự kiện (cả mùa đang cài plugin phụ, mùa legacy capture lẫn mùa cũ đọc từ SQLite snapshot).
  */
 public final class SeasonManager implements SoraEventAPI {
 
@@ -76,6 +82,88 @@ public final class SeasonManager implements SoraEventAPI {
         plugin.getLogger().info("Đã đăng ký mùa sự kiện: " + definition.getSeasonId() + " (" + definition.getItems().size() + " vật phẩm).");
     }
 
+    /**
+     * Thêm hoặc cập nhật một vật phẩm vào mùa (tự tạo mùa ENDED nếu chưa tồn tại) và lưu snapshot xuống SQLite.
+     */
+    public void upsertSeasonItem(String seasonId, String defaultDisplayName, EventItemDefinition item) {
+        if (seasonId == null || seasonId.isBlank() || item == null || item.getItemId() == null || item.getItemId().isBlank()) {
+            return;
+        }
+        item.setSeasonId(seasonId);
+        SeasonDefinition season;
+        synchronized (seasons) {
+            season = seasons.get(seasonId);
+            if (season == null) {
+                season = new SeasonDefinition()
+                        .setSeasonId(seasonId)
+                        .setDisplayName(defaultDisplayName != null && !defaultDisplayName.isBlank()
+                                ? defaultDisplayName
+                                : "&b&l" + seasonId.toUpperCase(Locale.ROOT))
+                        .setSubtitle("&7Mùa lưu trữ Legacy Capture")
+                        .setIconMaterial(item.getMaterial() != null ? item.getMaterial() : "NETHER_STAR")
+                        .setManualStateOverride(SeasonState.ENDED);
+                seasons.put(seasonId, season);
+            }
+            List<EventItemDefinition> list = new ArrayList<>(season.getItems());
+            list.removeIf(existing -> item.getItemId().equalsIgnoreCase(existing.getItemId()));
+            list.add(item);
+            season.setItems(list);
+        }
+        putInMemory(season);
+        SeasonDefinition toSave = season;
+        db.runAsync(() -> db.saveSeasonSnapshot(toSave));
+    }
+
+    /**
+     * Khớp vật phẩm cũ (chưa có PDC soraevent:item_id) với bất kỳ định nghĩa nào đã capture/đăng ký.
+     */
+    public Optional<EventItemDefinition> matchLegacyItem(ItemStack stack, ItemMeta meta, PersistentDataContainer pdc, ItemFactory factory) {
+        String stackMat = stack.getType().name();
+        String plainName = (meta != null && meta.hasDisplayName()) ? TextUtil.plain(meta.displayName()).toLowerCase(Locale.ROOT) : "";
+
+        // 1. Ưu tiên khớp chính xác theo legacyPdcMatchers
+        for (EventItemDefinition def : itemRegistry.values()) {
+            Map<String, String> matchers = def.getLegacyPdcMatchers();
+            if (matchers == null || matchers.isEmpty()) continue;
+            boolean allMatched = true;
+            for (Map.Entry<String, String> entry : matchers.entrySet()) {
+                NamespacedKey key = NamespacedKey.fromString(entry.getKey().toLowerCase(Locale.ROOT));
+                if (key == null) {
+                    allMatched = false;
+                    break;
+                }
+                String actual = factory.readPdcValueAsString(pdc, key);
+                if (actual == null) {
+                    allMatched = false;
+                    break;
+                }
+                String expected = entry.getValue();
+                if (expected != null && !expected.equals("*") && !expected.equalsIgnoreCase(actual)) {
+                    allMatched = false;
+                    break;
+                }
+            }
+            if (allMatched) {
+                return Optional.of(def);
+            }
+        }
+
+        // 2. Fallback theo tên hiển thị + loại vật phẩm (cho đồ cũ không gắn PDC)
+        if (!plainName.isBlank()) {
+            for (EventItemDefinition def : itemRegistry.values()) {
+                String nameRule = def.getLegacyNameContains();
+                if (nameRule == null || nameRule.isBlank()) continue;
+                if (def.getMaterial() != null && !def.getMaterial().isBlank() && !def.getMaterial().equalsIgnoreCase(stackMat)) {
+                    continue;
+                }
+                if (plainName.contains(nameRule.toLowerCase(Locale.ROOT))) {
+                    return Optional.of(def);
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
     public void setManualState(String seasonId, SeasonState state) {
         SeasonDefinition def = seasons.get(seasonId);
         if (def == null) return;
@@ -95,7 +183,12 @@ public final class SeasonManager implements SoraEventAPI {
 
     public Optional<EventItemDefinition> getItemDefinition(String itemId) {
         if (itemId == null) return Optional.empty();
-        return Optional.ofNullable(itemRegistry.get(itemId));
+        EventItemDefinition direct = itemRegistry.get(itemId);
+        if (direct != null) return Optional.of(direct);
+        // Tương thích ngược với itemId từ SoraEvent v1.0.0-v1.0.2
+        if ("noel_chuy_bang_gia".equals(itemId)) return Optional.ofNullable(itemRegistry.get("noel_mace"));
+        if ("noel_kiem_tuyet".equals(itemId)) return Optional.ofNullable(itemRegistry.get("noel_sword"));
+        return Optional.empty();
     }
 
     public Optional<EventItemDefinition> getByLegacyNoelId(String legacyId) {
@@ -107,10 +200,6 @@ public final class SeasonManager implements SoraEventAPI {
         return Collections.unmodifiableCollection(itemRegistry.values());
     }
 
-    /**
-     * Tìm mùa ưu tiên hiển thị chính trong /event:
-     * Ưu tiên ACTIVE -> PREVIEW -> mùa mới nhất khác DISABLED.
-     */
     public Optional<SeasonDefinition> getFeaturedSeason() {
         SeasonDefinition previewCandidate = null;
         SeasonDefinition endedCandidate = null;
@@ -199,7 +288,6 @@ public final class SeasonManager implements SoraEventAPI {
                 }
             }
         }
-        // Tự động đóng dấu Sổ Sưu Tập khi nhận mới (không đóng dấu đồ dùng thử)
         if (def.isCodexTrackable() && !previewLocked) {
             unlockCodexAndNotify(player, def);
         }
@@ -220,8 +308,7 @@ public final class SeasonManager implements SoraEventAPI {
                     String msg = plugin.getConfig().getString("messages.codex-unlocked",
                             "&a[Sổ Sưu Tập] &fBạn vừa đóng dấu vật phẩm &e%item% &fvào mùa &b%season%&f!");
                     msg = msg.replace("%item%", def.getDisplayName()).replace("%season%", seasonName);
-                    player.sendMessage(vn.soramc.soraevent.util.TextUtil.color(
-                            plugin.getConfig().getString("prefix", "") + msg));
+                    player.sendMessage(TextUtil.color(plugin.getConfig().getString("prefix", "") + msg));
                 });
             }
         });
